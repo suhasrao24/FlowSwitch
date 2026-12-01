@@ -200,7 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 let a = NSAlert()
                 a.messageText = "FlowSwitch \(release.version) is available"
-                var notes = release.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+                var notes = Updater.plainNotes(release.notes)
                 if notes.count > 1500 { notes = String(notes.prefix(1500)) + "…" }
                 a.informativeText = "You have \(current).\n\n\(notes)"
                 a.addButton(withTitle: "Install and Restart")

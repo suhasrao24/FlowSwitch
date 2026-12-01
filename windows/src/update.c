@@ -54,7 +54,8 @@ static BOOL http_get(const wchar_t *url, BOOL api, Buf *out, DWORD *status) {
     if (r) {
         DWORD tmo = 20000;
         WinHttpSetOption(r, WINHTTP_OPTION_RECEIVE_TIMEOUT, &tmo, sizeof tmo);
-        if (api) WinHttpAddRequestHeaders(r, L"Accept: application/vnd.github+json", (DWORD)-1L, WINHTTP_ADDREQ_FLAG_ADD);
+        if (api) WinHttpAddRequestHeaders(r, L"Accept: application/vnd.github+json\r\nCache-Control: no-cache",
+                                          (DWORD)-1L, WINHTTP_ADDREQ_FLAG_ADD);
         if (WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
             WinHttpReceiveResponse(r, NULL)) {
             DWORD sz = sizeof *status;
@@ -207,6 +208,52 @@ static void box(const wchar_t *text, UINT icon) {
     MessageBoxW(NULL, text, L"FlowSwitch", MB_OK | icon | MB_SETFOREGROUND | MB_TOPMOST);
 }
 
+/* Turns the release notes' Markdown into plain text for a message box (in place):
+   "### Added" -> "Added:", "- item" -> "• item", wrapped lines joined, ** and ` removed. */
+static void notes_to_plain(char *s) {
+    char *out = s, *line = s;
+    int blank = 1;                                   /* suppress leading / repeated blank lines */
+    while (*line) {
+        char *end = strchr(line, '\n');
+        size_t n = end ? (size_t)(end - line) : strlen(line);
+        char *next = end ? end + 1 : line + n;
+        while (n && (line[n - 1] == '\r' || line[n - 1] == ' ')) n--;
+        size_t ind = 0;
+        while (ind < n && line[ind] == ' ') ind++;
+        const char *t = line + ind;
+        size_t tn = n - ind;
+        if (tn == 0) {
+            if (!blank) *out++ = '\n';
+            blank = 1;
+        } else {
+            int heading = 0, bullet = 0;
+            while (tn && *t == '#') { t++; tn--; heading = 1; }
+            if (heading) while (tn && *t == ' ') { t++; tn--; }
+            if (!heading && tn >= 2 && (t[0] == '-' || t[0] == '*') && t[1] == ' ') { t += 2; tn -= 2; bullet = 1; }
+            if (!heading && !bullet && ind >= 2 && out > s && out[-1] == '\n') {
+                out[-1] = ' ';                       /* continuation of a wrapped line */
+            } else {
+                if (heading && !blank) *out++ = '\n';
+                if (bullet) {
+                    if (ind >= 2) { memcpy(out, "    ", 4); out += 4; }
+                    memcpy(out, "\xE2\x80\xA2 ", 4); out += 4;   /* "• " in UTF-8 */
+                }
+            }
+            for (size_t k = 0; k < tn; k++) {
+                if (t[k] == '`') continue;
+                if (t[k] == '*' && k + 1 < tn && t[k + 1] == '*') { k++; continue; }
+                *out++ = t[k];
+            }
+            if (heading) *out++ = ':';
+            *out++ = '\n';
+            blank = 0;
+        }
+        line = next;
+    }
+    while (out > s && out[-1] == '\n') out--;
+    *out = 0;
+}
+
 static wchar_t *to_wide(const char *s) {
     int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
     wchar_t *w = malloc((size_t)(n ? n : 1) * sizeof(wchar_t));
@@ -222,7 +269,10 @@ static DWORD WINAPI update_thread(LPVOID unused) {
     wchar_t msg[4096];
     DWORD status;
 
-    if (!http_get(REPO_API, TRUE, &api, &status) || status != 200) {
+    /* The query string makes GitHub's cache return the current answer, not one up to a minute old. */
+    wchar_t apiUrl[256];
+    swprintf(apiUrl, 256, REPO_API L"?t=%lu", (unsigned long)GetTickCount());
+    if (!http_get(apiUrl, TRUE, &api, &status) || status != 200) {
         swprintf(msg, 4096, L"Couldn't reach GitHub to check for updates (status %lu).", status);
         box(msg, MB_ICONWARNING);
         goto done;
@@ -239,6 +289,7 @@ static DWORD WINAPI update_thread(LPVOID unused) {
 
     /* Ask, showing the release notes */
     body = json_find(api.data, "body", NULL);
+    if (body) notes_to_plain(body);
     if (body && strlen(body) > 1500) strcpy(body + 1497, "...");
     wchar_t *wtag = to_wide(tag), *wbody = to_wide(body ? body : "");
     swprintf(msg, 4096, L"FlowSwitch %ls is available (you have " FS_VERSION_W L").\n\n%ls\n\nInstall and restart now?",

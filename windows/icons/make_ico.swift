@@ -32,16 +32,25 @@ func writeICO(_ images: [(Int, Data)], to path: String) {
     try! d.write(to: URL(fileURLWithPath: path))
 }
 
-/// Tray glyph: the menu bar drawing recoloured, optionally with an orange warning dot.
-func glyph(size: Int, travelling: Bool, color: NSColor, warn: Bool) -> Data {
+/// Tray glyph: the menu bar drawing recoloured (solid, or the brand gradient), optionally with an orange warning dot.
+let brandGradient = NSGradient(colors: [NSColor(srgbRed: 28/255, green: 196/255, blue: 220/255, alpha: 1),
+                                         NSColor(srgbRed: 56/255, green: 92/255, blue: 236/255, alpha: 1),
+                                         NSColor(srgbRed: 98/255, green: 52/255, blue: 210/255, alpha: 1)])!
+
+func glyph(size: Int, travelling: Bool, color: NSColor, warn: Bool, brand: NSGradient? = nil) -> Data {
     png(size) { s in
         let img = MenuIcon.image(travelling: travelling)
-        // fit the 20x18 drawing into the square, centred
-        let w = s, h = s * 18 / 20
-        let rect = NSRect(x: 0, y: (s - h) / 2, width: w, height: h)
+        let rect = NSRect(x: 0, y: 0, width: s, height: s)
         img.draw(in: rect)
-        color.set()
-        rect.fill(using: .sourceAtop)
+        if let brand {
+            // Recolour with the app icon's teal -> blue -> violet, top-left to bottom-right
+            NSGraphicsContext.current?.compositingOperation = .sourceAtop
+            brand.draw(in: rect, angle: -45)
+            NSGraphicsContext.current?.compositingOperation = .sourceOver
+        } else {
+            color.set()
+            rect.fill(using: .sourceAtop)
+        }
         if warn {
             let r = s * 0.22
             let dot = NSRect(x: s - 2 * r - s * 0.02, y: s * 0.02, width: 2 * r, height: 2 * r)
@@ -53,8 +62,9 @@ func glyph(size: Int, travelling: Bool, color: NSColor, warn: Bool) -> Data {
 
 let traySizes = [16, 20, 24, 32, 40, 48, 64]
 for (name, color) in [("dark", NSColor.white), ("light", NSColor.black)] {
-    writeICO(traySizes.map { ($0, glyph(size: $0, travelling: true, color: color, warn: false)) }, to: "\(outDir)/on_\(name).ico")
-    writeICO(traySizes.map { ($0, glyph(size: $0, travelling: false, color: color.withAlphaComponent(0.55), warn: false)) }, to: "\(outDir)/off_\(name).ico")
+    // On: brand colours (same on light and dark taskbars). Off: solid white / black.
+    writeICO(traySizes.map { ($0, glyph(size: $0, travelling: true, color: color, warn: false, brand: brandGradient)) }, to: "\(outDir)/on_\(name).ico")
+    writeICO(traySizes.map { ($0, glyph(size: $0, travelling: false, color: color, warn: false)) }, to: "\(outDir)/off_\(name).ico")
     writeICO(traySizes.map { ($0, glyph(size: $0, travelling: false, color: color, warn: true)) }, to: "\(outDir)/warn_\(name).ico")
 }
 

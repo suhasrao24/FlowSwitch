@@ -31,10 +31,12 @@ enum Updater {
     // MARK: - GitHub
 
     static func fetchLatest() async throws -> Release {
-        let api = URL(string: "https://api.github.com/repos/\(repo)/releases/latest")!
+        // The query string makes GitHub's cache return the current answer, not one up to a minute old.
+        let api = URL(string: "https://api.github.com/repos/\(repo)/releases/latest?t=\(Int(Date().timeIntervalSince1970))")!
         var req = URLRequest(url: api, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("FlowSwitch-updater", forHTTPHeaderField: "User-Agent")
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         let (data, response) = try await URLSession.shared.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw Failure("GitHub answered with status \(status).") }
@@ -144,5 +146,31 @@ enum Updater {
         p.waitUntilExit()
         guard p.terminationStatus == 0 else { throw Failure("\(URL(fileURLWithPath: tool).lastPathComponent) failed (\(p.terminationStatus)).") }
         return p.terminationStatus
+    }
+
+    /// Turns the release notes' Markdown into plain text for an alert:
+    /// "### Added" -> "Added:", "- item" -> "• item", wrapped lines joined, ** and ` removed.
+    static func plainNotes(_ markdown: String) -> String {
+        var out: [String] = []
+        for raw in markdown.replacingOccurrences(of: "\r", with: "").components(separatedBy: "\n") {
+            let indent = raw.prefix { $0 == " " }.count
+            var t = raw.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty {
+                if let last = out.last, !last.isEmpty { out.append("") }
+                continue
+            }
+            t = t.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+            if t.hasPrefix("#") {
+                if let last = out.last, !last.isEmpty { out.append("") }
+                out.append(t.drop { $0 == "#" }.trimmingCharacters(in: .whitespaces) + ":")
+            } else if t.hasPrefix("- ") || t.hasPrefix("* ") {
+                out.append((indent >= 2 ? "    " : "") + "• " + t.dropFirst(2))
+            } else if indent >= 2, let last = out.last, !last.isEmpty {
+                out[out.count - 1] = last + " " + t            // continuation of a wrapped line
+            } else {
+                out.append(t)
+            }
+        }
+        return out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

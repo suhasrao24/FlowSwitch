@@ -5,6 +5,20 @@ Each release on GitHub uses the matching section below as its notes.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-01
+
+### Changed
+- New off icon: a large, centred mouse that's easy to see. Turning switching on adds the
+  dotted trail and cursor.
+- Windows: the tray icon is in FlowSwitch's colours (teal to violet) when on, and solid
+  white or black when off (it used to be dimmed grey).
+
+### Fixed
+- Check for updates… could say "up to date" for about a minute after a new release,
+  because GitHub served a cached answer. It now always asks for the current one.
+- The update prompt shows the release notes as tidy plain text (headings, bullets)
+  instead of raw Markdown symbols.
+
 ## [0.2.1] - 2026-12-01
 
 ### Added
