@@ -2,10 +2,13 @@
 
 A tiny menu bar (Mac) and tray (Windows) app that switches a Logitech mouse between
 computers when you push the cursor past a screen edge, with a one-click on/off toggle.
-It replaces Logi Options+ Flow, which can't be toggled quickly.
+It's an independent alternative to the Flow feature in Logitech's Options+ app, which
+can't be turned on and off quickly. **FlowSwitch is not made by, affiliated with, or
+endorsed by Logitech** (see [Trademarks and disclaimer](#trademarks-and-disclaimer)).
 
-It talks to the mouse with Logitech's HID++ protocol and sends only two kinds of
-messages: "which channel are you on?" and "switch to channel N". No accounts, no
+It talks to the mouse with Logitech's HID++ protocol. Apart from read-only questions
+("what device are you?", "which channel are you on?"), the only thing it ever sends is
+"switch to channel N". No accounts, no
 telemetry, and no network use except when you click **Check for updates…**.
 
 ## Download
@@ -29,11 +32,16 @@ the app and restarts it. Settings are kept.
 
 ### First install on Windows
 
-1. Download the `.exe` and check it in PowerShell:
-   `Get-FileHash .\FlowSwitch-*-windows-x64.exe` — compare with `SHA256SUMS.txt`.
-2. If it matches: `Unblock-File .\FlowSwitch-*-windows-x64.exe` (so SmartScreen doesn't warn).
-3. Move it to `%LOCALAPPDATA%\FlowSwitch\FlowSwitch.exe` and run it. It turns on
-   Launch at login the first time.
+1. Download the `.exe` from Releases.
+2. Press **Win + R**, type `%LOCALAPPDATA%` and press Enter. Make a folder called
+   `FlowSwitch` and move the file into it.
+3. Double-click it. The first time, Windows may say "Windows protected your PC" because the
+   app isn't signed by a known publisher: click **More info → Run anyway**.
+4. Look for the mouse icon in the tray (it may be under the **^** arrow). It turns on
+   Launch at login by itself, and later versions install from **Check for updates…**.
+
+Optional: to check the download is genuine, run `Get-FileHash` on it in PowerShell and
+compare the result with `SHA256SUMS.txt`.
 
 ### First install on the Mac
 
@@ -63,3 +71,18 @@ mac/       Swift menu bar app (Sources/, build.sh, icon/)
 windows/   C tray app (src/, build.sh, icons/)
 spike/     The original HID++ probe used to prove the approach
 ```
+
+## Trademarks and disclaimer
+
+FlowSwitch is an independent, unofficial project. It is not made by, affiliated with,
+sponsored by or endorsed by Logitech. Logitech, Logi, Options+, Flow, Lift, Bolt and
+Unifying are trademarks of Logitech and are used here only to describe which devices and
+features FlowSwitch works with. FlowSwitch contains no Logitech code, firmware or artwork.
+
+FlowSwitch is provided as is, without warranty of any kind, and you use it at your own
+risk. See [LICENSE](LICENSE).
+
+## License
+
+[MIT](LICENSE): you can use, change and share the code freely, as long as the licence
+notice stays with it.
