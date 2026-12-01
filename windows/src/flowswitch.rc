@@ -20,8 +20,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "FlowSwitch"
       VALUE "ProductName", "FlowSwitch"
-      VALUE "FileVersion", "0.1"
-      VALUE "ProductVersion", "0.1"
+      VALUE "FileVersion", "0.1.0"
+      VALUE "ProductVersion", "0.1.0"
     END
   END
   BLOCK "VarFileInfo"
