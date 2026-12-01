@@ -159,8 +159,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         m.addItem(login)
 
         m.addItem(.separator())
+        let version = NSMenuItem(title: "FlowSwitch \(Updater.currentVersion)", action: nil, keyEquivalent: "")
+        version.isEnabled = false
+        m.addItem(version)
+        let update = item(checkingForUpdates ? "Checking for updates…" : "Check for updates…", #selector(checkForUpdates))
+        update.isEnabled = !checkingForUpdates
+        m.addItem(update)
         m.addItem(NSMenuItem(title: "Quit FlowSwitch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         return m
+    }
+
+    // MARK: - Updates (network is used only from here, and only when clicked)
+
+    private var checkingForUpdates = false
+
+    @objc private func checkForUpdates() {
+        guard !checkingForUpdates else { return }
+        checkingForUpdates = true
+        Task { @MainActor in
+            defer { checkingForUpdates = false }
+            do {
+                let release = try await Updater.fetchLatest()
+                let current = Updater.currentVersion
+                guard Updater.isNewer(release.version, than: current) else {
+                    showAlert("You're up to date", "FlowSwitch \(current) is the latest version.")
+                    return
+                }
+                let a = NSAlert()
+                a.messageText = "FlowSwitch \(release.version) is available"
+                var notes = release.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+                if notes.count > 1500 { notes = String(notes.prefix(1500)) + "…" }
+                a.informativeText = "You have \(current).\n\n\(notes)"
+                a.addButton(withTitle: "Install and Restart")
+                a.addButton(withTitle: "Not Now")
+                a.addButton(withTitle: "View on GitHub")
+                NSApp.activate(ignoringOtherApps: true)
+                switch a.runModal() {
+                case .alertFirstButtonReturn:
+                    let staged = try await Updater.prepare(release)
+                    try Updater.install(staged)
+                    Updater.relaunch()
+                case .alertThirdButtonReturn:
+                    NSWorkspace.shared.open(release.page)
+                default:
+                    break
+                }
+            } catch {
+                showAlert("Update failed", error.localizedDescription)
+            }
+        }
+    }
+
+    private func showAlert(_ title: String, _ text: String) {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        NSApp.activate(ignoringOtherApps: true)
+        a.runModal()
     }
 
     private func item(_ title: String, _ action: Selector) -> NSMenuItem {

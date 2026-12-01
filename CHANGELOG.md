@@ -5,6 +5,23 @@ Each release on GitHub uses the matching section below as its notes.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-01
+
+### Added
+- **Check for updates…** in the menu (Mac) and tray menu (Windows). When clicked, it
+  asks GitHub for the latest release, shows its notes, and on confirmation downloads it,
+  verifies its SHA-256 against `SHA256SUMS.txt`, replaces the app and restarts it.
+  The network is used only when you click it.
+  - Mac: also requires the new app to be signed with the same certificate as the
+    installed one.
+  - Windows: the previous version is kept as `FlowSwitch.exe.old` until the new one
+    starts, and restored if writing the new one fails.
+- The menus show the installed version.
+- Mac download is now a disk image (`.dmg`): open it and drag FlowSwitch to Applications.
+
+### Changed
+- The repository is public, so updates and downloads work without signing in to GitHub.
+
 ## [0.1.0] - 2026-12-01
 
 First release: an on/off toggle for cross-computer mouse switching with a Logitech Lift,

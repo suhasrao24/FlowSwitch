@@ -22,8 +22,8 @@ WINDRES=x86_64-w64-mingw32-windres
 
 (cd src && $WINDRES flowswitch.rc -O coff -o ../build/flowswitch.res)
 $CC -O2 -s -Wall -Wextra -Wno-missing-field-initializers -municode -mwindows -static \
-    src/flowswitch.c build/flowswitch.res \
-    -lsetupapi -lhid -luser32 -lshell32 -ladvapi32 \
+    src/flowswitch.c src/update.c build/flowswitch.res \
+    -lsetupapi -lhid -luser32 -lshell32 -ladvapi32 -lwinhttp -lbcrypt \
     -o build/FlowSwitch.exe
 
 ls -la build/FlowSwitch.exe

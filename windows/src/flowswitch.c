@@ -8,7 +8,8 @@
  *     and sends "switch to host N"
  *   - HKCU\Software\FlowSwitch (its settings) and, if Launch at login is on,
  *     one value under HKCU\...\CurrentVersion\Run
- * No admin rights, no network, no files written, no hooks, no drivers.
+ *   - The network only when you click "Check for updates…" (see update.c)
+ * No admin rights, no hooks, no drivers, no background network activity.
  */
 #ifndef UNICODE
 #define UNICODE
@@ -27,9 +28,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include "resource.h"
+#include "update.h"
+#include "version.h"
 
 #define WM_TRAY          (WM_APP + 1)
 #define TIMER_RESCAN     1
+#define TIMER_CLEANUP    3
+#define ID_UPDATE        1600
 
 #define ID_TOGGLE        1001
 #define ID_SWITCHNOW     1002
@@ -56,6 +61,8 @@ static HINSTANCE g_inst;
 static HWND g_hwnd;
 static NOTIFYICONDATAW g_nid;
 static UINT g_msgTaskbarCreated;
+static HANDLE g_single;                   /* single-instance mutex */
+static wchar_t g_exePath[MAX_PATH];
 
 static BOOL g_enabled = FALSE;            /* every launch starts off */
 static int  g_target = 3, g_edge = EDGE_TOP, g_res = RES_LIGHT;
@@ -356,6 +363,9 @@ static void show_menu(void) {
     AppendMenuW(m, MF_POPUP, (UINT_PTR)res, L"Edge resistance");
     AppendMenuW(m, MF_STRING | (login_enabled() ? MF_CHECKED : 0), ID_LOGIN, L"Launch at login");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"FlowSwitch " FS_VERSION_W);
+    AppendMenuW(m, MF_STRING | (update_in_progress() ? MF_GRAYED : 0), ID_UPDATE,
+                update_in_progress() ? L"Checking for updates…" : L"Check for updates…");
     AppendMenuW(m, MF_STRING, ID_QUIT, L"Quit FlowSwitch");
 
     POINT p;
@@ -449,6 +459,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (id == ID_TOGGLE) g_enabled = !g_enabled;
         else if (id == ID_SWITCHNOW) do_switch();
         else if (id == ID_LOGIN) set_login(!login_enabled());
+        else if (id == ID_UPDATE) update_start(h);         /* the only place the network is used */
         else if (id == ID_QUIT) { DestroyWindow(h); return 0; }
         else if (id > ID_HOST_BASE && id <= ID_HOST_BASE + 6) reg_set(L"TargetHost", (DWORD)(g_target = id - ID_HOST_BASE));
         else if (id >= ID_EDGE_BASE && id < ID_EDGE_BASE + EDGE_COUNT) reg_set(L"Edge", (DWORD)(g_edge = id - ID_EDGE_BASE));
@@ -463,8 +474,23 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             schedule_rescan(1500);                             /* let bursts of events settle */
         }
         return TRUE;
+    case WM_APP_RESTART: {
+        /* A verified update has replaced the exe: start the new one and quit. */
+        Shell_NotifyIconW(NIM_DELETE, &g_nid);
+        close_mouse();
+        if (g_single) { CloseHandle(g_single); g_single = NULL; }   /* let the new instance start */
+        STARTUPINFOW si = { sizeof si };
+        PROCESS_INFORMATION pi;
+        if (CreateProcessW(g_exePath, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+        DestroyWindow(h);
+        return 0;
+    }
     case WM_TIMER:
         KillTimer(h, wp);
+        if (wp == TIMER_CLEANUP) { update_cleanup_old(); return 0; }
         if (wp == TIMER_RESCAN) {
             g_rescanPending = FALSE;
             if (ensure_mouse()) g_retries = 0;
@@ -487,8 +513,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     (void)prev; (void)cmd; (void)show;
-    HANDLE single = CreateMutexW(NULL, TRUE, L"Local\\FlowSwitchSingleInstance");
+    g_single = CreateMutexW(NULL, TRUE, L"Local\\FlowSwitchSingleInstance");
     if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
+    GetModuleFileNameW(NULL, g_exePath, MAX_PATH);   /* before any update renames the running file */
 
     g_inst = inst;
     g_target = (int)reg_get(L"TargetHost", 3);
@@ -516,12 +543,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 
     open_mouse();
     add_tray();
+    update_cleanup_old();                          /* remove the previous version after an update */
+    SetTimer(g_hwnd, TIMER_CLEANUP, 5000, NULL);   /* again, in case it was still shutting down */
 
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0) > 0) {
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
-    if (single) CloseHandle(single);
+    if (g_single) CloseHandle(g_single);
     return 0;
 }

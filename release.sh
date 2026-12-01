@@ -39,19 +39,32 @@ sed -i '' -E \
     -e "s/^(FILEVERSION|PRODUCTVERSION) .*/\1 $MAJOR,$MINOR,$PATCH,0/" \
     -e "s/(VALUE \"(FileVersion|ProductVersion)\", )\"[^\"]*\"/\1\"$V\"/" \
     windows/src/flowswitch.rc
+sed -i '' -E \
+    -e "s/^#define FS_VERSION \".*\"/#define FS_VERSION \"$V\"/" \
+    -e "s/^#define FS_VERSION_W L\".*\"/#define FS_VERSION_W L\"$V\"/" \
+    windows/src/version.h
 
 # --- build (also installs the new version on this Mac) ---
 mac/build.sh install
 windows/build.sh
 
 rm -rf dist && mkdir dist
-ditto -c -k --keepParent mac/build/FlowSwitch.app "dist/FlowSwitch-$V-mac.zip"
+
+# Mac: drag-to-Applications disk image, signed with the same local certificate as the app
+STAGE=$(mktemp -d)
+cp -R mac/build/FlowSwitch.app "$STAGE/"
+ln -s /Applications "$STAGE/Applications"
+hdiutil create -quiet -volname "FlowSwitch $V" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "dist/FlowSwitch-$V-mac.dmg"
+rm -rf "$STAGE"
+SIGN_HASH=$(security find-identity -p codesigning | awk '/"FlowSwitch Local Signing"/ {print $2; exit}')
+[[ -n "$SIGN_HASH" ]] && codesign --force --sign "$SIGN_HASH" "dist/FlowSwitch-$V-mac.dmg"
+
 cp windows/build/FlowSwitch.exe "dist/FlowSwitch-$V-windows-x64.exe"
 (cd dist && shasum -a 256 FlowSwitch-* > SHA256SUMS.txt)
 cat dist/SHA256SUMS.txt
 
 # --- commit, tag, push, publish ---
-git add mac/Info.plist windows/src/flowswitch.rc
+git add mac/Info.plist windows/src/flowswitch.rc windows/src/version.h
 git diff --cached --quiet || git commit -q -m "Release $TAG"
 git tag -a "$TAG" -m "FlowSwitch $V"
 git push -q origin HEAD
