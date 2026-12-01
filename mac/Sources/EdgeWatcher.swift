@@ -22,6 +22,12 @@ final class EdgeWatcher {
         }
     }
 
+    func stop() {
+        if let m = monitor { NSEvent.removeMonitor(m) }
+        monitor = nil
+        pushed = 0
+    }
+
     /// Ignore edge pushes for a moment (after switching, or right after the mouse comes back).
     func pause(for seconds: TimeInterval) {
         quietUntil = Date().addingTimeInterval(seconds)

@@ -4,7 +4,8 @@
  *
  * What it touches, and nothing else:
  *   - Raw Input (read-only copy of mouse movement; cannot block or change input)
- *   - The mouse's HID++ vendor channel: asks "where is CHANGE_HOST / which host am I on"
+ *   - The mouse's HID++ vendor channel (directly over Bluetooth, or through a Logitech
+ *     USB receiver): asks "what are you / where is CHANGE_HOST / which host am I on"
  *     and sends "switch to host N"
  *   - HKCU\Software\FlowSwitch (its settings) and, if Launch at login is on,
  *     one value under HKCU\...\CurrentVersion\Run
@@ -52,6 +53,7 @@ static const LONG RES_DISTANCE[] = { 0, 60, 200 };   /* raw mouse counts pushed 
 
 #define SW_ID      0x0A   /* our HID++ software id; replies tagged with it are ours */
 #define DEV_DIRECT 0xFF   /* device index for a directly connected (Bluetooth) device */
+                          /* through a USB receiver, devices use index 1-6 */
 
 static const wchar_t *REG_KEY = L"Software\\FlowSwitch";
 static const wchar_t *RUN_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -70,12 +72,20 @@ static int  g_target = 3, g_edge = EDGE_TOP, g_res = RES_LIGHT;
 static HANDLE g_dev = INVALID_HANDLE_VALUE;
 static USHORT g_outLen = 20, g_inLen = 20;
 static BYTE   g_chIdx;                    /* CHANGE_HOST feature index, 0 = unknown */
+static BYTE   g_devIdx = DEV_DIRECT;      /* HID++ device index */
+static BOOL   g_viaReceiver;
+static DWORD  g_replyMs = 600;            /* how long to wait for an answer */
 static int    g_hostCount, g_curHost;
 static wchar_t g_devName[64];
 
 static LONG  g_pushed;
-static DWORD g_lastPush, g_quietUntil, g_awaySince;
-static BOOL  g_away;
+static DWORD g_lastPush, g_quietUntil, g_awaySince, g_holdUntil;
+static BOOL  g_away, g_awayByEdge, g_holding;
+
+/* After the mouse comes back over the edge, the cursor is held on that edge briefly.
+   The Bluetooth reconnect takes about a second, and the movement made during it
+   arrives all at once, which otherwise flings the cursor across the screen. */
+#define ARRIVAL_HOLD_MS 250
 
 /* ---------- registry ---------- */
 static DWORD reg_get(const wchar_t *name, DWORD def) {
@@ -150,6 +160,8 @@ static void close_mouse(void) {
     g_dev = INVALID_HANDLE_VALUE;
     g_chIdx = 0;
     g_hostCount = g_curHost = 0;
+    g_devIdx = DEV_DIRECT;
+    g_viaReceiver = FALSE;
 }
 
 static BOOL io_wait(HANDLE h, OVERLAPPED *ov, BOOL started, DWORD timeoutMs, DWORD *done) {
@@ -185,17 +197,18 @@ static BOOL read_report(BYTE *buf, DWORD len, DWORD timeoutMs, DWORD *got) {
 static BOOL hidpp(BYTE feature, BYTE fn, const BYTE *params, int n, BYTE *reply) {
     if (g_dev == INVALID_HANDLE_VALUE) return FALSE;
     BYTE r[20] = {0};
-    r[0] = 0x11; r[1] = DEV_DIRECT; r[2] = feature; r[3] = (BYTE)((fn << 4) | SW_ID);
+    r[0] = 0x11; r[1] = g_devIdx; r[2] = feature; r[3] = (BYTE)((fn << 4) | SW_ID);
     if (n > 16) n = 16;
     if (n) memcpy(r + 4, params, n);
     if (!write_report(r)) return FALSE;
     if (!reply) return TRUE;
     DWORD start = GetTickCount();
-    while (GetTickCount() - start < 600) {
+    while (GetTickCount() - start < g_replyMs) {
         BYTE in[64]; DWORD got = 0;
-        if (!read_report(in, g_inLen > 64 ? 64 : g_inLen, 600 - (GetTickCount() - start), &got)) return FALSE;
-        if (got < 7 || (in[0] != 0x11 && in[0] != 0x10) || in[1] != DEV_DIRECT || (in[3] & 0x0F) != SW_ID) continue;
-        if (in[2] == 0xFF) return FALSE;                               /* HID++ error */
+        if (!read_report(in, g_inLen > 64 ? 64 : g_inLen, g_replyMs - (GetTickCount() - start), &got)) return FALSE;
+        if (got < 7 || (in[0] != 0x11 && in[0] != 0x10) || in[1] != g_devIdx) continue;
+        if (in[2] == 0xFF && in[3] == feature && (in[4] & 0x0F) == SW_ID) return FALSE;   /* HID++ error */
+        if ((in[3] & 0x0F) != SW_ID) continue;
         if (in[2] == feature && (in[3] >> 4) == fn) { memcpy(reply, in, 20); return TRUE; }
     }
     return FALSE;
@@ -209,13 +222,9 @@ static void query_host_info(void) {
     }
 }
 
-/* Finds the mouse's HID++ collection (usage page FF43, usage 0202) and asks for CHANGE_HOST. */
-static BOOL open_mouse(void) {
-    close_mouse();
-    USHORT pids[8];
-    int npids = logi_mouse_pids(pids, 8);
-    if (!npids) return FALSE;
-
+/* Opens the first Logitech HID collection with this usage page/usage.
+   pids: only devices whose PID is one of the Logitech mice Windows knows (NULL = any). */
+static BOOL open_collection(USHORT page, USHORT usage, const USHORT *pids, int npids) {
     GUID hidGuid;
     HidD_GetHidGuid(&hidGuid);
     HDEVINFO set = SetupDiGetClassDevsW(&hidGuid, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
@@ -238,8 +247,10 @@ static BOOL open_mouse(void) {
                 if (HidD_GetAttributes(h, &a) && a.VendorID == 0x046D && HidD_GetPreparsedData(h, &pp)) {
                     HidP_GetCaps(pp, &caps);
                     HidD_FreePreparsedData(pp);
-                    if (caps.UsagePage == 0xFF43 && caps.Usage == 0x0202)
-                        for (int k = 0; k < npids; k++) if (pids[k] == a.ProductID) match = TRUE;
+                    if (caps.UsagePage == page && caps.Usage == usage) {
+                        if (!pids) match = TRUE;
+                        else for (int k = 0; k < npids; k++) if (pids[k] == a.ProductID) match = TRUE;
+                    }
                 }
                 CloseHandle(h);
                 if (match) {
@@ -248,7 +259,6 @@ static BOOL open_mouse(void) {
                     if (g_dev != INVALID_HANDLE_VALUE) {
                         g_outLen = caps.OutputReportByteLength ? caps.OutputReportByteLength : 20;
                         g_inLen = caps.InputReportByteLength ? caps.InputReportByteLength : 20;
-                        if (!HidD_GetProductString(g_dev, g_devName, sizeof g_devName)) wcscpy(g_devName, L"Mouse");
                     }
                 }
             }
@@ -256,15 +266,73 @@ static BOOL open_mouse(void) {
         free(det);
     }
     SetupDiDestroyDeviceInfoList(set);
-    if (g_dev == INVALID_HANDLE_VALUE) return FALSE;
+    return g_dev != INVALID_HANDLE_VALUE;
+}
 
-    BYTE rep[20], params[2] = { 0x18, 0x14 };       /* root.getFeature(CHANGE_HOST = 0x1814) */
-    if (hidpp(0x00, 0, params, 2, rep) && rep[4]) {
-        g_chIdx = rep[4];
-        query_host_info();
+/* Feature index of a HID++ 2.0 feature on the current device index, 0 if missing. */
+static BYTE feature_index(BYTE hi, BYTE lo) {
+    BYTE rep[20], params[2] = { hi, lo };
+    return hidpp(0x00, 0, params, 2, rep) ? rep[4] : 0;
+}
+
+/* Reads the device's own name (feature 0x0005) into g_devName; FALSE if it has none. */
+static BOOL read_device_name(BYTE nameIdx) {
+    BYTE rep[20];
+    if (!nameIdx || !hidpp(nameIdx, 0, NULL, 0, rep)) return FALSE;
+    int len = rep[4], got = 0;
+    char name[64];
+    if (len <= 0 || len > 63) return FALSE;
+    while (got < len) {
+        BYTE off = (BYTE)got;
+        if (!hidpp(nameIdx, 1, &off, 1, rep)) return FALSE;
+        for (int k = 0; k < 16 && got < len; k++) name[got++] = (char)rep[4 + k];
+    }
+    name[got] = 0;
+    MultiByteToWideChar(CP_UTF8, 0, name, -1, g_devName, 64);
+    return TRUE;
+}
+
+/* With a USB receiver open: finds which paired slot is a mouse with CHANGE_HOST. */
+static BOOL find_receiver_mouse(void) {
+    for (BYTE idx = 1; idx <= 6; idx++) {
+        g_devIdx = idx;
+        BYTE ch = feature_index(0x18, 0x14);              /* fails fast-ish for empty / sleeping slots */
+        if (!ch) continue;
+        BYTE nameIdx = feature_index(0x00, 0x05), rep[20];
+        /* Skip keyboards etc. on the same receiver: device type 3 mouse, 4 trackpad, 5 trackball */
+        if (nameIdx && hidpp(nameIdx, 2, NULL, 0, rep) && (rep[4] < 3 || rep[4] > 5)) continue;
+        if (!read_device_name(nameIdx)) wcscpy(g_devName, L"Mouse");
+        g_chIdx = ch;
         return TRUE;
     }
+    g_devIdx = DEV_DIRECT;
+    return FALSE;
+}
+
+/* Finds the mouse: first directly over Bluetooth (HID++ collection FF43/0202),
+   then through a Logitech USB receiver (Bolt/Unifying, collection FF00/0002). */
+static BOOL open_mouse(void) {
     close_mouse();
+    USHORT pids[8];
+    int npids = logi_mouse_pids(pids, 8);
+    if (!npids) return FALSE;
+
+    g_replyMs = 600;
+    if (open_collection(0xFF43, 0x0202, pids, npids)) {
+        if (!HidD_GetProductString(g_dev, g_devName, sizeof g_devName)) wcscpy(g_devName, L"Mouse");
+        g_chIdx = feature_index(0x18, 0x14);              /* root.getFeature(CHANGE_HOST = 0x1814) */
+        if (g_chIdx) { query_host_info(); return TRUE; }
+        close_mouse();
+    }
+
+    /* Receivers only answer for slots that hold a connected device, so keep waits short. */
+    g_replyMs = 250;
+    if (open_collection(0xFF00, 0x0002, NULL, 0)) {
+        g_viaReceiver = TRUE;
+        if (find_receiver_mouse()) { g_replyMs = 600; query_host_info(); return TRUE; }
+        close_mouse();
+    }
+    g_replyMs = 600;
     return FALSE;
 }
 
@@ -296,8 +364,11 @@ static BOOL switch_to(int host) {
     if (host < 1 || host == g_curHost) return FALSE;
     BYTE p = (BYTE)(host - 1);
     if (!mouse_ready() && !open_mouse()) return FALSE;
-    if (hidpp(g_chIdx, 1, &p, 1, NULL)) return TRUE;
-    return open_mouse() && hidpp(g_chIdx, 1, &p, 1, NULL);   /* handle went stale: reopen once */
+    if (!hidpp(g_chIdx, 1, &p, 1, NULL) &&
+        !(open_mouse() && hidpp(g_chIdx, 1, &p, 1, NULL)))   /* handle went stale: reopen once */
+        return FALSE;
+    g_curHost = host;   /* a USB receiver stays plugged in, so remember where the mouse went */
+    return TRUE;
 }
 
 /* ---------- tray ---------- */
@@ -311,7 +382,8 @@ static BOOL taskbar_is_light(void) {
 static void status_line(wchar_t *buf, int n) {
     if (g_dev == INVALID_HANDLE_VALUE) swprintf(buf, n, L"Mouse not connected to this PC");
     else if (!g_chIdx) swprintf(buf, n, L"Connecting to %ls…", g_devName);
-    else swprintf(buf, n, L"%ls · channel %d of %d", g_devName, g_curHost, g_hostCount);
+    else swprintf(buf, n, L"%ls%ls · channel %d of %d", g_devName,
+                  g_viaReceiver ? L" (USB receiver)" : L"", g_curHost, g_hostCount);
 }
 
 static void update_tray(DWORD msg) {
@@ -394,10 +466,27 @@ static BOOL at_outer_edge(void) {
     return MonitorFromPoint(beyond, MONITOR_DEFAULTTONULL) == NULL;
 }
 
-static void do_switch(void) {
+/* Puts the cursor back on the switching edge of the display it is on (other axis kept). */
+static void pin_to_edge(void) {
+    POINT p;
+    if (!GetCursorPos(&p)) return;
+    MONITORINFO mi = { sizeof mi };
+    if (!GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    RECT r = mi.rcMonitor;
+    switch (g_edge) {
+    case EDGE_TOP:    p.y = r.top;        break;
+    case EDGE_BOTTOM: p.y = r.bottom - 1; break;
+    case EDGE_LEFT:   p.x = r.left;       break;
+    default:          p.x = r.right - 1;  break;
+    }
+    SetCursorPos(p.x, p.y);
+}
+
+static void do_switch(BOOL byEdge) {
     DWORD now = GetTickCount();
     if (switch_to(g_target)) {
         g_away = TRUE;
+        g_awayByEdge = byEdge;
         g_awaySince = now;
         g_quietUntil = now + 1500;
     }
@@ -413,8 +502,13 @@ static void on_mouse_move(LONG dx, LONG dy) {
             g_quietUntil = now + 600;
             g_retries = 0;
             schedule_rescan(300);
+            if (g_awayByEdge) { g_holding = TRUE; g_holdUntil = now + ARRIVAL_HOLD_MS; pin_to_edge(); }
         }
         return;
+    }
+    if (g_holding) {
+        if ((LONG)(now - g_holdUntil) < 0) { pin_to_edge(); return; }
+        g_holding = FALSE;
     }
     /* Movement from the Logitech mouse proves it is connected: reconnect if we lost it. */
     if (!mouse_ready()) { g_pushed = 0; schedule_rescan(200); return; }
@@ -427,7 +521,7 @@ static void on_mouse_move(LONG dx, LONG dy) {
     g_pushed += push;
     if (g_pushed >= RES_DISTANCE[g_res]) {
         g_pushed = 0;
-        do_switch();
+        do_switch(TRUE);
     }
 }
 
@@ -457,7 +551,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND: {
         int id = LOWORD(wp);
         if (id == ID_TOGGLE) g_enabled = !g_enabled;
-        else if (id == ID_SWITCHNOW) do_switch();
+        else if (id == ID_SWITCHNOW) do_switch(FALSE);
         else if (id == ID_LOGIN) set_login(!login_enabled());
         else if (id == ID_UPDATE) update_start(h);         /* the only place the network is used */
         else if (id == ID_QUIT) { DestroyWindow(h); return 0; }
@@ -545,6 +639,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     add_tray();
     update_cleanup_old();                          /* remove the previous version after an update */
     SetTimer(g_hwnd, TIMER_CLEANUP, 5000, NULL);   /* again, in case it was still shutting down */
+    g_quietUntil = GetTickCount();                 /* tick counts are compared as signed differences */
 
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0) > 0) {

@@ -62,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The Mac only sees movement from the Lift while the Lift is connected here,
     /// so the first movement after switching away means it has come back.
     private func noteMovement() {
+        if !mouse.isReady { mouse.reconnectIfNeeded() }   // throttled; the mouse may have just arrived
         guard let t = awaySince, Date().timeIntervalSince(t) > 0.7 else { return }
         awaySince = nil
         watcher.pause(for: 0.6)
@@ -73,12 +74,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func statusClicked() {
         let e = NSApp.currentEvent
         if e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true {
-            statusItem.menu = buildMenu()
-            statusItem.button?.performClick(nil)
-            statusItem.menu = nil
+            // Open the menu after this click has finished being handled. Opening it from inside
+            // the button's own click handling left menu tracking sluggish (slow hover highlight).
+            DispatchQueue.main.async { [self] in showMenu() }
         } else {
             toggleEnabled()
         }
+    }
+
+    private func showMenu() {
+        guard let b = statusItem.button else { return }
+        // The system-wide movement monitor competes with the menu for mouse events and made
+        // hover highlighting lag, so it is off while the menu is open.
+        watcher.stop()
+        b.highlight(true)
+        let below = NSPoint(x: 0, y: b.isFlipped ? b.bounds.maxY + 5 : -5)
+        buildMenu().popUp(positioning: nil, at: below, in: b)
+        b.highlight(false)
+        watcher.start()
     }
 
     private func refreshIcon() {
@@ -99,7 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !hasPermission { return "Needs Input Monitoring permission" }
         if !mouse.isConnected { return "Mouse not connected to this Mac" }
         if !mouse.isReady { return "Connecting to \(mouse.name ?? "mouse")…" }
-        return "\(mouse.name ?? "Mouse") · channel \(mouse.currentHost) of \(mouse.hostCount)"
+        return "\(mouse.name ?? "Mouse")\(mouse.viaReceiver ? " (USB receiver)" : "") · channel \(mouse.currentHost) of \(mouse.hostCount)"
     }
 
     // MARK: - Menu

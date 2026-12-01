@@ -5,6 +5,21 @@ Each release on GitHub uses the matching section below as its notes.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-01
+
+### Added
+- Both apps now also find the mouse through a Logitech USB receiver (Bolt / Unifying),
+  on whichever computer it's plugged into. The status line says "(USB receiver)".
+  On a receiver with several devices, only a mouse is used (keyboards are skipped).
+
+### Fixed
+- Mac: the right-click menu was slow to highlight items on hover (the edge watcher now
+  pauses while the menu is open).
+- Windows: when the mouse arrives from the other computer, the cursor no longer shoots
+  across the screen. The movement made during the ~1 s Bluetooth reconnect arrives all
+  at once; the cursor is now held on the edge it came in through for a quarter second.
+- Windows: edge switching could stop working after the PC had been up for about 25 days.
+
 ## [0.2.0] - 2026-12-01
 
 ### Added
